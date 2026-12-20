@@ -1,0 +1,89 @@
+name: AriGram Android native build
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Build and upload a public test candidate with registered Telegram parameters
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'g01638742-hash/AriGram-Android' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+      - run: bash checkout-upstream.sh upstream --widget
+      - run: bash ci/verify.sh upstream
+      - run: bash ci/verify-widget.sh upstream
+  apk:
+    needs: verify
+    if: inputs.build && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 270
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check client parameters before provisioning
+        shell: bash
+        env:
+          ARIGRAM_TELEGRAM_API_ID: ${{ secrets.ARIGRAM_TELEGRAM_API_ID }}
+          ARIGRAM_TELEGRAM_API_HASH: ${{ secrets.ARIGRAM_TELEGRAM_API_HASH }}
+        run: |
+          set +x
+          missing=0
+          for name in ARIGRAM_TELEGRAM_API_ID ARIGRAM_TELEGRAM_API_HASH; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing $name in Settings → Secrets and variables → Actions"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android tools and create a disposable test identity
+        run: |
+          sdkmanager 'platform-tools' 'platforms;android-36' 'build-tools;35.0.0' 'build-tools;36.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+          umask 077
+          keytool -genkeypair -alias androiddebugkey -keystore "$RUNNER_TEMP/test.keystore" \
+            -keyalg RSA -keysize 3072 -validity 3650 -storepass android -keypass android \
+            -dname 'CN=AriGram Disposable Android Test'
+      - name: Compile and check all four ABIs
+        id: candidate
+        env:
+          ARIGRAM_TELEGRAM_API_ID: ${{ secrets.ARIGRAM_TELEGRAM_API_ID }}
+          ARIGRAM_TELEGRAM_API_HASH: ${{ secrets.ARIGRAM_TELEGRAM_API_HASH }}
+          ARIGRAM_SERVICE_ORIGIN: ${{ vars.ARIGRAM_SERVICE_ORIGIN }}
+          ARIGRAM_ANDROID_TEST_KEYSTORE: ${{ runner.temp }}/test.keystore
+          ARIGRAM_ANDROID_ABI: universal
+          ARIGRAM_ANDROID_COMPACT_NATIVE_DEBUG: '1'
+          TMPDIR: ${{ runner.temp }}
+        run: bash tools/build-local-android.sh build debug
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AriGram-Android-Test-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ steps.candidate.outputs.directory }}/*.apk
+            ${{ steps.candidate.outputs.directory }}/*-sources.zip
+            ${{ steps.candidate.outputs.directory }}/manifest.json
+            ${{ steps.candidate.outputs.directory }}/SHA256SUMS

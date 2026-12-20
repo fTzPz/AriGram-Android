@@ -52,9 +52,15 @@ git -C "$destination" apply --check "$root/patches/journal-search.patch"
 git -C "$destination" apply "$root/patches/journal-search.patch"
 git -C "$destination" apply --check "$root/patches/ari-tools.patch"
 git -C "$destination" apply "$root/patches/ari-tools.patch"
+git -C "$destination" apply --check "$root/patches/device-status.patch"
+git -C "$destination" apply "$root/patches/device-status.patch"
 git -C "$destination" diff --check
-if [[ "${2:-}" == "--submodules" ]]; then
-    git -C "$destination" submodule update --init --recursive --depth=1
+if [[ "${2:-}" == "--submodules" || "${2:-}" == "--widget" ]]; then
+    paths=()
+    if [[ "$2" == "--widget" ]]; then
+        paths=(TMessagesProj/jni/twidget/twidget TMessagesProj/jni/twidget/widget-sandbox)
+    fi
+    git -C "$destination" submodule update --init --recursive --depth=1 -- "${paths[@]}"
     widget="$destination/TMessagesProj/jni/twidget/twidget"
     git -C "$widget" apply --check "$root/patches/twidget-touch.patch"
     git -C "$widget" apply "$root/patches/twidget-touch.patch"

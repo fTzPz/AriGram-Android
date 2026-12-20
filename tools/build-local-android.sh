@@ -25,7 +25,16 @@ export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
 for path in platforms/android-36/android.jar build-tools/35.0.0/aapt2 build-tools/36.0.0/aapt2 build-tools/36.0.0/apksigner build-tools/36.0.0/zipalign ndk/27.2.12479018/source.properties cmake/3.22.1/bin/cmake; do
   [[ -f "$sdk/$path" ]] || fail "Missing SDK component: $path"
 done
-[[ ${ARIGRAM_TELEGRAM_API_ID:-} =~ ^[1-9][0-9]{0,9}$ && ${ARIGRAM_TELEGRAM_API_HASH:-} =~ ^[[:xdigit:]]{32}$ ]] || fail 'Configure registered Telegram API ID and hash in a private environment.'
+missing=()
+for name in ARIGRAM_TELEGRAM_API_ID ARIGRAM_TELEGRAM_API_HASH; do
+  [[ -n ${!name:-} ]] || missing+=("$name")
+done
+if (( ${#missing[@]} )); then
+  fail "Missing client parameters: ${missing[*]}. Supply privately or use Settings → Secrets and variables → Actions."
+fi
+[[ $ARIGRAM_TELEGRAM_API_ID =~ ^[1-9][0-9]{0,9}$ && $ARIGRAM_TELEGRAM_API_ID -le 2147483647 &&
+   $ARIGRAM_TELEGRAM_API_HASH =~ ^[[:xdigit:]]{32}$ && ! $ARIGRAM_TELEGRAM_API_HASH =~ ^0{32}$ ]] ||
+  fail 'Configure registered Telegram API ID and hash in a private environment.'
 if [[ "$variant" == standalone ]]; then
   [[ ${ARIGRAM_SERVICE_ORIGIN:-} =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || fail 'Configure trusted HTTPS service origin.'
   [[ ${ARIGRAM_ANDROID_KEYSTORE:-} = /* && -f ${ARIGRAM_ANDROID_KEYSTORE:-} ]] || fail 'Set an absolute path to the existing owner release keystore.'
@@ -43,9 +52,16 @@ project_commit=$(git -C "$root" rev-parse HEAD)
 # A fresh directory avoids modifying an existing upstream checkout.
 work=$(mktemp -d "${TMPDIR:-/tmp}/arigram-local.XXXXXXXX")
 printf 'Private build directory: %s\n' "$work"
-bash "$root/checkout-upstream.sh" "$work/upstream" --submodules
+(
+  unset ARIGRAM_TELEGRAM_API_ID ARIGRAM_TELEGRAM_API_HASH ARIGRAM_ANDROID_RELEASE_STORE_PASSWORD \
+    ARIGRAM_ANDROID_RELEASE_KEY_PASSWORD ARIGRAM_ANDROID_RELEASE_KEY_ALIAS ARIGRAM_ANDROID_KEYSTORE
+  bash "$root/checkout-upstream.sh" "$work/upstream" --submodules
+)
 (
   cd "$work/upstream"
+  # Pin the distribution selected by the locked Telegram Gradle wrapper.
+  printf '%s\n' '33ad4583fd7ee156f533778736fa1b4940bd83b433934d1cc4e9f608e99a6a89  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+  printf '\ndistributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78\n' >>gradle/wrapper/gradle-wrapper.properties
   unset ARIGRAM_ANDROID_PILOT ARIGRAM_ANDROID_ARM64_ONLY ARIGRAM_ENABLE_FIREBASE
   bash gradlew --no-daemon --max-workers=2 ":TMessagesProj_AppStandalone:$task"
 )
@@ -69,4 +85,7 @@ git -C "$root" archive --format=zip --output="$stage/AriGram-Android-patch-sourc
 (cd "$stage" && sha256sum "$artifact" manifest.json AriGram-Android-patch-sources.zip > SHA256SUMS)
 mv -- "$stage" "$work/artifacts"
 trap - EXIT
+if [[ ${GITHUB_ACTIONS:-} == true && -n ${GITHUB_OUTPUT:-} ]]; then
+  printf 'directory=%s\n' "$work/artifacts" >> "$GITHUB_OUTPUT"
+fi
 printf 'Verified candidate (physical-device tests still required): %s\n' "$work/artifacts"

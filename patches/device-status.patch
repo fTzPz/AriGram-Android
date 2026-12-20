@@ -1,0 +1,93 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/AriDevice.java b/TMessagesProj/src/main/java/org/telegram/ui/AriDevice.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/AriDevice.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/AriDevice.java
+@@ -175,21 +175,26 @@
+                     });
+                 } else if (status==200 && method.equals("GET")) {
+                     JSONObject row=read(c);
+-                    String plan=row.getString("plan");
+-                    if (row.getLong("account_id")!=id || !plan.matches("FREE|PREMIUM|LIFETIME_PREMIUM")
+-                            || row.getLong("expires_at")<=System.currentTimeMillis()/1000)
+-                        throw new IllegalArgumentException();
+-                    String theme=row.optString("theme","—");
+-                    if (!theme.matches("system|light|dark|amoled")) theme="—";
+-                    String summary="AriGram · "+plan+"\n"+tr("Тема","Theme")+" · "+theme
+-                            +"\n"+tr("Открытые обращения","Open tickets")+" · "+row.getInt("open_tickets");
++                    Object premium=row.get("premium_until");
++                    String statusText=AriAccountStatus.describe(id, System.currentTimeMillis()/1000,
++                            row.get("account_id"), row.get("expires_at"), row.get("role"), row.get("plan"),
++                            premium==JSONObject.NULL ? null : premium, row.get("open_tickets"), ru);
++                    String theme=row.optString("theme","");
++                    String summary=statusText+(theme.matches("system|light|dark|amoled")
++                            ? "\n"+tr("Тема","Theme")+" · "+theme : "");
+                     host.runOnUiThread(()->{ if (alive()) new AlertDialog.Builder(host).setMessage(summary)
+                             .setPositiveButton(android.R.string.ok,null).show(); });
+                 } else if (status==401 || (status==204 && method.equals("DELETE"))) {
+                     prefs.edit().remove(key).commit();
+                     notifyUser(tr("Доступ завершён","Disconnected"));
+-                } else if (status==202) notifyUser(tr("Ожидается подтверждение","Waiting for confirmation"));
+-                else if (status==429) notifyUser(tr("Слишком много запросов. Повторите позже.","Too many requests. Retry later."));
++                } else if (status==202 || status==429) {
++                    int seconds=AriAccountStatus.retrySeconds(c.getHeaderField("Retry-After"));
++                    String notice=status==202 ? tr("Ожидается подтверждение.","Waiting for confirmation.")
++                            : tr("Слишком много запросов.","Too many requests.");
++                    notifyUser(notice+(seconds>0
++                            ? tr(" Повторите через "+seconds+" с."," Retry in "+seconds+" s.")
++                            : tr(" Повторите позже."," Retry later.")));
++                }
+                 else if (status==403) notifyUser(tr("Доступ запрещён","Access denied"));
+                 else notifyUser(tr("Нет подтверждения операции","Operation not confirmed"));
+             } catch (Exception e) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/AriAccountStatus.java b/TMessagesProj/src/main/java/org/telegram/ui/AriAccountStatus.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/AriAccountStatus.java
+@@ -0,0 +1,48 @@
++package org.telegram.ui;
++
++import java.text.DateFormat;
++import java.util.Date;
++import java.util.Locale;
++
++/** Formats a freshly authenticated server response. Never grants local permissions. */
++final class AriAccountStatus {
++    private static long integer(Object value) {
++        if (!(value instanceof Long || value instanceof Integer)) throw new IllegalArgumentException();
++        return ((Number)value).longValue();
++    }
++
++    private static String timestamp(long seconds, Locale locale) {
++        if (seconds <= 0 || seconds > 253402300799L) throw new IllegalArgumentException();
++        return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale)
++                .format(new Date(seconds * 1000));
++    }
++
++    static String describe(long expected, long now, Object id, Object expiry, Object role,
++            Object plan, Object premiumUntil, Object tickets, boolean ru) {
++        long until = integer(expiry);
++        long open = integer(tickets);
++        if (expected <= 0 || integer(id) != expected || until <= now || open < 0
++                || open > Integer.MAX_VALUE) throw new IllegalArgumentException();
++        Locale locale = ru ? new Locale("ru") : Locale.ENGLISH;
++        String label;
++        if ("FOUNDER".equals(role) && "LIFETIME_PREMIUM".equals(plan) && premiumUntil == null) {
++            label = ru ? "Основатель · Premium бессрочно" : "Founder · Lifetime Premium";
++        } else if ("USER".equals(role) && "PREMIUM".equals(plan) && integer(premiumUntil) > now) {
++            label = (ru ? "Premium до " : "Premium until ") + timestamp(integer(premiumUntil), locale);
++        } else if ("USER".equals(role) && "FREE".equals(plan)
++                && (premiumUntil == null || integer(premiumUntil) <= now)) {
++            label = ru ? "Бесплатный тариф" : "Free";
++        } else {
++            throw new IllegalArgumentException();
++        }
++        return "AriGram · " + label
++                + (ru ? "\nПривязка действует до " : "\nDevice linked until ") + timestamp(until, locale)
++                + (ru ? "\nОткрытые обращения · " : "\nOpen tickets · ") + open;
++    }
++
++    static int retrySeconds(String raw) {
++        if (raw == null || !raw.matches("[0-9]{1,5}")) return 0;
++        int seconds = Integer.parseInt(raw);
++        return seconds <= 86400 ? seconds : 0;
++    }
++}
