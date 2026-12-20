@@ -21,8 +21,8 @@ for tool in git java javac python3 sha256sum; do
 done
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
 [[ -n "$sdk" && -d "$sdk" ]] || fail 'Set ANDROID_HOME to the installed Android SDK.'
-export ANDROID_HOME="$sdk"
-for path in platforms/android-36/android.jar build-tools/36.0.0/apksigner build-tools/36.0.0/zipalign ndk/27.2.12479018/source.properties cmake/3.22.1/bin/cmake; do
+export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+for path in platforms/android-36/android.jar build-tools/35.0.0/aapt2 build-tools/36.0.0/aapt2 build-tools/36.0.0/apksigner build-tools/36.0.0/zipalign ndk/27.2.12479018/source.properties cmake/3.22.1/bin/cmake; do
   [[ -f "$sdk/$path" ]] || fail "Missing SDK component: $path"
 done
 [[ ${ARIGRAM_TELEGRAM_API_ID:-} =~ ^[1-9][0-9]{0,9}$ && ${ARIGRAM_TELEGRAM_API_HASH:-} =~ ^[[:xdigit:]]{32}$ ]] || fail 'Configure registered Telegram API ID and hash in a private environment.'
@@ -37,6 +37,9 @@ else
 fi
 printf 'Configuration present; credentials and signing identity have not been independently verified.\n'
 [[ "$mode" == build ]] || exit 0
+# Record exactly the committed patch sources used by this build.
+git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet || fail 'Commit tracked source changes before building.'
+project_commit=$(git -C "$root" rev-parse HEAD)
 # A fresh directory avoids modifying an existing upstream checkout.
 work=$(mktemp -d "${TMPDIR:-/tmp}/arigram-local.XXXXXXXX")
 printf 'Private build directory: %s\n' "$work"
@@ -51,13 +54,19 @@ if [[ ! -f "$apk" ]]; then
   apk="$work/upstream/TMessagesProj_AppStandalone/build/intermediates/apk/afat/$variant/app.apk"
 fi
 [[ -f "$apk" ]] || fail 'Expected APK not produced.'
-mkdir "$work/artifacts"
+stage=$(mktemp -d "$work/.artifacts.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
 artifact="AriGram-Android-$abi-$variant.apk"
-cp -- "$apk" "$work/artifacts/$artifact"
-python3 "$root/tests/verify-apk.py" "$work/upstream" "$work/artifacts/$artifact" \
+cp -- "$apk" "$stage/$artifact"
+python3 "$root/tests/verify-apk.py" "$work/upstream" "$stage/$artifact" \
   --build-tools "$sdk/build-tools/36.0.0" --variant "$variant" --abi "$abi" \
-  --project-commit "$(git -C "$root" rev-parse HEAD)" \
+  --project-commit "$project_commit" \
   --api-parameters workflow-configured --fcm false \
-  --service-origin "$([[ -n ${ARIGRAM_SERVICE_ORIGIN:-} ]] && echo true || echo false)" > "$work/artifacts/manifest.json"
-(cd "$work/artifacts" && sha256sum "$artifact" > SHA256SUMS)
+  --service-origin "$([[ -n ${ARIGRAM_SERVICE_ORIGIN:-} ]] && echo true || echo false)" > "$stage/manifest.json"
+git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet && [[ $(git -C "$root" rev-parse HEAD) == "$project_commit" ]] || fail 'Source changed during build; retry from a committed revision.'
+# Contains the patch set and pinned upstream lock, not the downloaded upstream tree.
+git -C "$root" archive --format=zip --output="$stage/AriGram-Android-patch-sources.zip" "$project_commit"
+(cd "$stage" && sha256sum "$artifact" manifest.json AriGram-Android-patch-sources.zip > SHA256SUMS)
+mv -- "$stage" "$work/artifacts"
+trap - EXIT
 printf 'Verified candidate (physical-device tests still required): %s\n' "$work/artifacts"
