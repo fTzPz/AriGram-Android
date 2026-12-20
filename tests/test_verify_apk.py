@@ -3,6 +3,7 @@ import struct
 import tempfile
 import unittest
 import warnings
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 
@@ -10,6 +11,24 @@ from pathlib import Path
 verify_native_libraries = runpy.run_path(
     str(Path(__file__).with_name('verify-apk.py')),
 )['verify_native_libraries']
+
+
+class VerifyManifestTest(unittest.TestCase):
+    def check_info(self, key, minimum=24, target=36):
+        info = verify_native_libraries.__globals__['apk_info']
+        text = ("package: name='app.arigram.messenger.web' versionCode='73049' versionName='13.2.2-ari.1'\n"
+                f"{key}:'{minimum}'\ntargetSdkVersion:'{target}'\napplication-debuggable\n")
+        with patch.dict(info.__globals__, output=lambda *args: text if 'badging' in args else ''):
+            return info("aapt2", "client.apk", "debug")
+
+    def test_badging_formats(self):
+        for key in ("sdkVersion", "minSdkVersion"):
+            self.assertEqual(self.check_info(key)["min_sdk"], 24)
+
+    def test_reject_unexpected_platform(self):
+        for args in [("minSdkVersion", 23, 36), ("sdkVersion", 24, 35), ("absent", 24, 36)]:
+            with self.assertRaises(ValueError):
+                self.check_info(*args)
 
 ELF_HEADERS = {
     'arm64-v8a': (2, 183),

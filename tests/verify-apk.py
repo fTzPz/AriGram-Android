@@ -26,10 +26,12 @@ def apk_info(aapt, apk, variant):
         r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'",
         badging, re.MULTILINE,
     )
-    min_sdk = re.search(r"^minSdkVersion:'(\d+)'$", badging, re.MULTILINE)
+    min_sdk = re.search(r"^(?:minSdkVersion|sdkVersion):'(\d+)'$", badging, re.MULTILINE)
     target_sdk = re.search(r"^targetSdkVersion:'(\d+)'$", badging, re.MULTILINE)
     if not package_info or not min_sdk or not target_sdk:
         raise ValueError("Missing Android package, version, or SDK metadata")
+    if (min_sdk[1], target_sdk[1]) != ("24", "36"):
+        raise ValueError("Unexpected SDK levels for the locked Android client")
     package, version_code, version_name = package_info.groups()
     expected_package = "app.arigram.messenger.web"
     if variant == "pilot":
@@ -155,7 +157,7 @@ def main():
         apk = args.apk
         build_tools = args.build_tools
         info = apk_info(build_tools / "aapt2", apk, args.variant)
-        signatures = output(build_tools / "apksigner", "verify", "--print-certs", apk)
+        signatures = output(build_tools / "apksigner", "verify", "--verbose", "--print-certs", apk)
         certificates = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$",
                                   signatures, re.MULTILINE)
         if not certificates:
